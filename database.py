@@ -35,7 +35,7 @@ class Database:
 
     async def save_response(self, user_id, username, name, attendance, alcohol, companion, challenge):
         with self.get_connection() as conn:
-            # Удаляем старый ответ, если он был (перезапись)
+            # Сначала удаляем старую запись, чтобы не было дублей
             conn.execute('DELETE FROM responses WHERE user_id = ?', (user_id,))
             conn.execute('''
                 INSERT INTO responses (user_id, username, name, attendance, alcohol, companion, challenge)
@@ -43,8 +43,13 @@ class Database:
             ''', (user_id, username, name, attendance, alcohol, companion, challenge))
             conn.commit()
 
+    def get_all_user_ids(self):
+        """Возвращает список ID всех, кто заполнил опрос"""
+        with self.get_connection() as conn:
+            rows = conn.execute('SELECT user_id FROM responses').fetchall()
+            return [row['user_id'] for row in rows]
+
     def delete_user(self, user_id):
-        """Полное удаление юзера из базы"""
         with self.get_connection() as conn:
             cursor = conn.execute('DELETE FROM responses WHERE user_id = ?', (user_id,))
             conn.commit()
