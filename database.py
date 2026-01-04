@@ -1,20 +1,25 @@
 import sqlite3
 import csv
-import aiofiles
-import asyncio
-from datetime import datetime
 from contextlib import contextmanager
+from config import DATABASE_FILE, CSV_FILE
 
 
 class Database:
-    def __init__(self, db_file="data/database.db"):
-        self.db_file = db_file
+    def __init__(self):
         self.init_db()
+
+    @contextmanager
+    def get_connection(self):
+        conn = sqlite3.connect(DATABASE_FILE)
+        conn.row_factory = sqlite3.Row
+        try:
+            yield conn
+        finally:
+            conn.close()
 
     def init_db(self):
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute('''
+            conn.execute('''
                 CREATE TABLE IF NOT EXISTS responses (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     user_id INTEGER NOT NULL,
@@ -29,59 +34,31 @@ class Database:
             ''')
             conn.commit()
 
-    @contextmanager
-    def get_connection(self):
-        conn = sqlite3.connect(self.db_file)
-        conn.row_factory = sqlite3.Row
-        try:
-            yield conn
-        finally:
-            conn.close()
-
     async def save_response(self, user_id, username, name, attendance, alcohol, companion, challenge):
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute('''
+            conn.execute('''
                 INSERT INTO responses (user_id, username, name, attendance, alcohol, companion, challenge)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
             ''', (user_id, username, name, attendance, alcohol, companion, challenge))
             conn.commit()
-        await self.export_to_csv()
-        return cursor.lastrowid
 
-    async def export_to_csv(self):
+    def export_to_csv(self):
+        """Генерация CSV файла"""
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute('SELECT * FROM responses ORDER BY timestamp DESC')
-            rows = cursor.fetchall()
+            rows = conn.execute('SELECT * FROM responses ORDER BY timestamp DESC').fetchall()
 
-        async with aiofiles.open('data/responses.csv', 'w', newline='', encoding='utf-8') as f:
+        with open(CSV_FILE, 'w', newline='', encoding='utf-8') as f:
             writer = csv.writer(f)
-            # Заголовки
             writer.writerow(
-                ['ID', 'User ID', 'Username', 'Имя', 'Придет', 'Алкоголь', 'С парой', 'Конкурс', 'Дата ответа'])
-
+                ['ID', 'User ID', 'Username', 'Name', 'Status', 'Alcohol', 'Companion', 'Challenge', 'Date'])
             for row in rows:
-                writer.writerow([
-                    row['id'],
-                    row['user_id'],
-                    row['username'] or '',
-                    row['name'],
-                    row['attendance'],
-                    row['alcohol'] or '',
-                    row['companion'],
-                    row['challenge'],
-                    row['timestamp']
-                ])
+                writer.writerow(list(row))
+        return CSV_FILE
 
     def get_all_responses(self):
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute('SELECT * FROM responses ORDER BY timestamp DESC')
-            return cursor.fetchall()
+            return [dict(row) for row in conn.execute('SELECT * FROM responses').fetchall()]
 
-    def user_has_responded(self, user_id):
+    def user_exists(self, user_id):
         with self.get_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute('SELECT COUNT(*) FROM responses WHERE user_id = ?', (user_id,))
-            return cursor.fetchone()[0] > 0
+            return conn.execute('SELECT 1 FROM responses WHERE user_id = ?', (user_id,)).fetchone() is not None

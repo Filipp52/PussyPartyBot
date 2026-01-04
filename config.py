@@ -1,50 +1,67 @@
 import os
+import sys
+from pathlib import Path
 from dotenv import load_dotenv
 
-load_dotenv()
+# 1. Базовая директория и путь к .env
+BASE_DIR = Path(__file__).resolve().parent
+ENV_PATH = BASE_DIR / ".env"
+
+# 2. Загрузка конфига
+load_dotenv(dotenv_path=ENV_PATH)
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
-ADMIN_ID = int(os.getenv("ADMIN_ID"))  # Твой ID в Telegram
+RAW_ADMIN_ID = os.getenv("ADMIN_ID")
 
-# Файлы
-INVITE_IMAGE = "data/invite.png"
-CSV_FILE = "data/responses.csv"
-DATABASE_FILE = "data/database.db"
+# 3. Валидация
+if not BOT_TOKEN:
+    print(f"❌ КРИТИЧЕСКАЯ ОШИБКА: Не найден BOT_TOKEN. Проверь файл: {ENV_PATH}")
+    sys.exit(1)
 
-# Сообщения (в стиле Aggressive Excellence)
+try:
+    ADMIN_ID = int(RAW_ADMIN_ID)
+except (TypeError, ValueError):
+    print(f"❌ КРИТИЧЕСКАЯ ОШИБКА: ADMIN_ID ('{RAW_ADMIN_ID}') должен быть числом.")
+    sys.exit(1)
+
+# 4. Пути (PNG формат)
+DATA_DIR = BASE_DIR / "data"
+LOGS_DIR = BASE_DIR / "logs"
+
+# Автосоздание папок
+DATA_DIR.mkdir(exist_ok=True)
+LOGS_DIR.mkdir(exist_ok=True)
+
+INVITE_IMAGE = DATA_DIR / "invite.png"  # ТЕПЕРЬ PNG
+CSV_FILE = DATA_DIR / "responses.csv"
+DATABASE_FILE = DATA_DIR / "database.db"
+LOG_FILE = LOGS_DIR / "bot.log"
+
+# 5. Тексты
 MESSAGES = {
     "welcome": (
-        "Привет! Это Филипп\n\n"
+        "Привет! Это Филипп.\n\n"
         "У меня скоро днюха, и я решил не делать скучное застолье. "
         "Мы делаем B-DAY: ON THE Aggressive Excellence у меня дома.\n\n"
-        "Это не просто повод выпить, это повод собраться трушной компанией "
-        "и с кайфом провести время под конец праздников. "
+        "Это повод собраться трушной компанией и с кайфом провести время. "
         "Будет громко, весело и максимально сочно.\n\n"
-        "Ниже — короткий опрос. Заполни его быстрее! Let's fucking go!"
+        "👇 Заполни опрос ниже. Let's fucking go!"
     ),
-    "question_1": "🎯 Вопрос 1: Имя\n\n«Представься. Как тебя записать в список Forbes или хотя бы в список приглашенных?»",
-    "question_2": "🎯 Вопрос 2: Придешь?\n\nВыбери вариант:",
-    "answer_2_yes": "He's fucking down! Я в деле.",
-    "answer_2_no": "Я факапнул этот шанс. (выбирай этот вариант, только если улетаешь на Марс).",
-    "question_3": "🎯 Вопрос 3: Алкоголь\n\n«Liquidity check. Будешь заливать в себя топливо? Если да — пиши конкретно, какой яд предпочитаешь (Виски? Текила? Что-то своё?). Если ты на ЗОЖе — окей, выпьем за твое здоровье, но осуждающе».",
-    "question_4": "🎯 Вопрос 4: Пара\n\n«Partnership. Ты будешь один/одна или планируешь прийти с парой?",
-    "question_5": "🎯 Вопрос 5: The Challenge\n\n«У нас будет конкурс с крутыми призами. Возьмешь \"домашнее задание\", чтобы залететь в движ и побороться за победу?",
-    "answer_5_yes": "Да, присылай задание, я в игре!",
-    "answer_5_no": "Нет, я просто посмотрю",
-    "final": (
-        "✅ Готово. Твоя заявка принята.\n\n"
-        "Если ты выбрал \"Да\" в пункте с ДЗ — жди, скоро скину вводные.\n"
-        "Точное время пришлю ближе к дате. Будь на связи и готовься к Aggressive Excellence.\n\n"
-        "See you!"
-    ),
+    "question_1": "🎯 Вопрос 1: Имя\n\n«Представься. Как тебя записать в список приглашенных?»",
+    "question_2": "🎯 Вопрос 2: Придешь?\n\nТы в деле?",
+    "answer_yes": "🔥 Я в деле!",
+    "answer_no": "❌ Пропускаю",
+    "question_3": "🎯 Вопрос 3: Алкоголь\n\n«Liquidity check. Что будешь пить? (Виски, Вино, Текила, Свое?)»",
+    "question_4": "🎯 Вопрос 4: Пара\n\nТы будешь один/одна или с парой?",
+    "question_5": "🎯 Вопрос 5: The Challenge\n\nУ нас будет конкурс с призами. Участвуешь?",
+    "final": "✅ Принято. Жди инфу ближе к дате. See you!",
     "admin_notification": (
         "🚨 НОВАЯ ЗАЯВКА!\n\n"
-        "Имя: {name}\n"
-        "Придет: {attendance}\n"
-        "Алкоголь: {alcohol}\n"
-        "С парой: {companion}\n"
-        "Конкурс: {challenge}\n\n"
-        "ID: {user_id}\n"
-        "Username: @{username}"
+        "👤 Кто: {name}\n"
+        "✅ Статус: {attendance}\n"
+        "🍷 Алко: {alcohol}\n"
+        "👫 Пара: {companion}\n"
+        "🔥 Конкурс: {challenge}\n"
+        "🔗 Username: @{username}"
     )
 }

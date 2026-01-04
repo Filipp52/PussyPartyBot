@@ -1,239 +1,222 @@
 import asyncio
-import logging
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import FSInputFile
-import aiofiles
 
 from config import BOT_TOKEN, ADMIN_ID, INVITE_IMAGE, MESSAGES
 from database import Database
-from utils import *
-
-# Настройка логирования
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
+from utils import setup_logger, get_admin_keyboard, get_attendance_keyboard, get_companion_keyboard, \
+    get_challenge_keyboard
 
 # Инициализация
+logger = setup_logger()
 bot = Bot(token=BOT_TOKEN)
 storage = MemoryStorage()
 dp = Dispatcher(storage=storage)
 db = Database()
 
 
-# Состояния FSM
-class SurveyState(StatesGroup):
-    waiting_for_name = State()
-    waiting_for_attendance = State()
-    waiting_for_alcohol = State()
-    waiting_for_companion = State()
-    waiting_for_challenge = State()
+# FSM Состояния
+class Survey(StatesGroup):
+    name = State()
+    attendance = State()
+    alcohol = State()
+    companion = State()
+    challenge = State()
 
 
-# ========== АДМИН КОМАНДЫ ==========
+class AdminState(StatesGroup):
+    waiting_for_ids = State()
+
+
+# ==================== АДМИНКА И РАССЫЛКА ====================
 @dp.message(Command("admin"))
-async def cmd_admin(message: types.Message):
-    if message.from_user.id != ADMIN_ID:
-        await message.answer("⛔ Доступ запрещен")
-        return
-
-    await message.answer("🛠 Админ-панель Pussy Party Bot:", reply_markup=get_admin_keyboard())
-
-
-@dp.callback_query(F.data == "show_stats")
-async def show_stats(callback: types.CallbackQuery):
-    responses = db.get_all_responses()
-    stats_text = format_stats([dict(r) for r in responses])
-    await callback.message.edit_text(stats_text)
-    await callback.answer()
+async def admin_panel(message: types.Message):
+    if message.from_user.id != ADMIN_ID: return
+    await message.answer("🛠 Админка:", reply_markup=get_admin_keyboard())
 
 
 @dp.callback_query(F.data == "export_csv")
-async def export_csv(callback: types.CallbackQuery):
-    await db.export_to_csv()
-    csv_file = FSInputFile("data/responses.csv")
-    await callback.message.answer_document(csv_file, caption="📥 CSV файл с ответами")
-    await callback.answer()
+async def export_data(call: types.CallbackQuery):
+    if call.from_user.id != ADMIN_ID: return
+    try:
+        path = db.export_to_csv()
+        await call.message.answer_document(FSInputFile(path), caption="📂 Данные ответов")
+    except Exception as e:
+        await call.message.answer(f"Ошибка экспорта: {e}")
+    await call.answer()
 
 
-@dp.callback_query(F.data == "start_invite")
-async def start_invite(callback: types.CallbackQuery):
-    await callback.message.answer("📣 Режим рассылки. Отправь мне список ID через пробел:")
-
-    @dp.message(F.from_user.id == ADMIN_ID)
-    async def process_user_ids(message: types.Message):
-        user_ids = message.text.strip().split()
-        sent = 0
-        failed = 0
-
-        for user_id_str in user_ids:
-            try:
-                user_id = int(user_id_str)
-
-                # Проверяем, не отвечал ли уже
-                if db.user_has_responded(user_id):
-                    await message.answer(f"⚠️ Пользователь {user_id} уже отвечал")
-                    continue
-
-                # Отправляем приглашение
-                invite_photo = FSInputFile(INVITE_IMAGE)
-                await bot.send_photo(
-                    chat_id=user_id,
-                    photo=invite_photo,
-                    caption="🎉 Приглашение на Aggressive Excellence!"
-                )
-
-                # Отправляем приветствие
-                await bot.send_message(
-                    chat_id=user_id,
-                    text=MESSAGES["welcome"]
-                )
-
-                # Первый вопрос
-                await bot.send_message(
-                    chat_id=user_id,
-                    text=MESSAGES["question_1"]
-                )
-
-                sent += 1
-                await asyncio.sleep(0.5)  # Чтобы не спамить
-
-            except Exception as e:
-                logger.error(f"Ошибка отправки {user_id_str}: {e}")
-                failed += 1
-
-        await message.answer(f"✅ Рассылка завершена:\nОтправлено: {sent}\nНе удалось: {failed}")
-
-    await callback.answer()
+@dp.callback_query(F.data == "show_stats")
+async def show_stats(call: types.CallbackQuery):
+    if call.from_user.id != ADMIN_ID: return
+    responses = db.get_all_responses()
+    count = len(responses)
+    yes = sum(1 for r in responses if "деле" in r['attendance'])
+    await call.message.answer(f"📊 Всего: {count}\n✅ Идут: {yes}")
+    await call.answer()
 
 
-# ========== ОПРОС ==========
-@dp.message(Command("start"))
-async def cmd_start(message: types.Message, state: FSMContext):
-    # Если пользователь уже отвечал
-    if db.user_has_responded(message.from_user.id):
-        await message.answer("✅ Ты уже заполнил опрос! Жди дальнейших инструкций.")
+# --- ЛОГИКА РАССЫЛКИ ---
+@dp.callback_query(F.data == "start_broadcast")
+async def start_broadcast(call: types.CallbackQuery, state: FSMContext):
+    if call.from_user.id != ADMIN_ID: return
+    await call.message.answer(
+        "📝 **Режим рассылки**\n\n"
+        "Пришли мне список ID пользователей (каждый с новой строки или через пробел).\n"
+        "Я отправлю им приглашение и сразу начну опрос."
+    )
+    await state.set_state(AdminState.waiting_for_ids)
+    await call.answer()
+
+
+@dp.message(AdminState.waiting_for_ids)
+async def process_broadcast(message: types.Message, state: FSMContext):
+    if message.from_user.id != ADMIN_ID: return
+
+    # Парсим ID (убираем лишнее)
+    raw_text = message.text.replace('\n', ' ').replace(',', ' ')
+    user_ids = [x.strip() for x in raw_text.split() if x.strip().isdigit()]
+
+    if not user_ids:
+        await message.answer("❌ Не нашел ID. Попробуй еще раз.")
         return
 
-    # Если админ запускает опрос для себя
-    if message.from_user.id == ADMIN_ID:
-        await message.answer("🛠 Используй /admin для управления ботом")
-        return
+    await message.answer(f"🚀 Начинаю рассылку на {len(user_ids)} человек...")
 
-    # Отправляем приглашение (если еще не было)
-    invite_photo = FSInputFile(INVITE_IMAGE)
-    await message.answer_photo(
-        photo=invite_photo,
-        caption="🎉 Приглашение на Aggressive Excellence!"
-    )
+    success = 0
+    errors = 0
 
-    # Начинаем опрос
-    await message.answer(MESSAGES["welcome"])
-    await message.answer(MESSAGES["question_1"])
-    await state.set_state(SurveyState.waiting_for_name)
+    for user_id in user_ids:
+        try:
+            uid = int(user_id)
+            # 1. Шлем фото
+            if INVITE_IMAGE.exists():
+                await bot.send_photo(uid, FSInputFile(INVITE_IMAGE))
 
+            # 2. Приветствие
+            await bot.send_message(uid, MESSAGES["welcome"])
+            await asyncio.sleep(0.5)  # Пауза для естественности
 
-# Вопрос 1: Имя
-@dp.message(SurveyState.waiting_for_name)
-async def process_name(message: types.Message, state: FSMContext):
-    await state.update_data(name=message.text)
-    await message.answer(
-        MESSAGES["question_2"],
-        reply_markup=get_attendance_keyboard()
-    )
-    await state.set_state(SurveyState.waiting_for_attendance)
+            # 3. Первый вопрос (запускаем воронку)
+            await bot.send_message(uid, MESSAGES["question_1"])
 
+            # ВАЖНО: Мы не можем насильно переключить State пользователя,
+            # если он не написал /start. Но мы можем отправить ему сообщение.
+            # Пользователь ответит на имя, и бот (в handler process_name) подхватит,
+            # если мы не будем требовать жесткого State.
+            # НО: Чтобы все работало идеально, лучше просто ждать ответа.
+            # Я сделал универсальный хендлер ниже.
 
-# Вопрос 2: Придешь?
-@dp.message(SurveyState.waiting_for_attendance)
-async def process_attendance(message: types.Message, state: FSMContext):
-    if message.text not in ["✅ Да", "❌ Нет"]:
-        await message.answer("Пожалуйста, выбери вариант из клавиатуры ⬆️")
-        return
+            success += 1
+            logger.info(f"Broadcast sent to {uid}")
+            await asyncio.sleep(0.3)  # Анти-спам
 
-    attendance_text = MESSAGES["answer_2_yes"] if message.text == "✅ Да" else MESSAGES["answer_2_no"]
-    await state.update_data(attendance=message.text, attendance_text=attendance_text)
-    await message.answer(MESSAGES["question_3"])
-    await state.set_state(SurveyState.waiting_for_alcohol)
+        except Exception as e:
+            logger.error(f"Failed to send to {user_id}: {e}")
+            errors += 1
 
-
-# Вопрос 3: Алкоголь
-@dp.message(SurveyState.waiting_for_alcohol)
-async def process_alcohol(message: types.Message, state: FSMContext):
-    await state.update_data(alcohol=message.text)
-    await message.answer(
-        MESSAGES["question_4"],
-        reply_markup=get_companion_keyboard()
-    )
-    await state.set_state(SurveyState.waiting_for_companion)
-
-
-# Вопрос 4: С парой
-@dp.message(SurveyState.waiting_for_companion)
-async def process_companion(message: types.Message, state: FSMContext):
-    if message.text not in ["🎯 Один/одна", "👫 С парой", "🤔 Еще подумаю"]:
-        await message.answer("Пожалуйста, выбери вариант из клавиатуры ⬆️")
-        return
-
-    await state.update_data(companion=message.text)
-    await message.answer(
-        MESSAGES["question_5"],
-        reply_markup=get_challenge_keyboard()
-    )
-    await state.set_state(SurveyState.waiting_for_challenge)
-
-
-# Вопрос 5: Конкурс
-@dp.message(SurveyState.waiting_for_challenge)
-async def process_challenge(message: types.Message, state: FSMContext, bot: Bot):
-    if message.text not in ["🔥 Да, я в игре!", "👀 Нет, я просто посмотрю"]:
-        await message.answer("Пожалуйста, выбери вариант из клавиатуры ⬆️")
-        return
-
-    challenge_text = MESSAGES["answer_5_yes"] if "Да" in message.text else MESSAGES["answer_5_no"]
-    await state.update_data(challenge=message.text, challenge_text=challenge_text)
-
-    # Получаем все данные
-    data = await state.get_data()
-
-    # Сохраняем в БД
-    response_id = await db.save_response(
-        user_id=message.from_user.id,
-        username=message.from_user.username,
-        name=data.get("name"),
-        attendance=data.get("attendance"),
-        alcohol=data.get("alcohol"),
-        companion=data.get("companion"),
-        challenge=data.get("challenge")
-    )
-
-    # Отправляем финальное сообщение
-    await message.answer(MESSAGES["final"], reply_markup=types.ReplyKeyboardRemove())
-
-    # Отправляем уведомление админу
-    notification_text = MESSAGES["admin_notification"].format(
-        name=data.get("name"),
-        attendance=data.get("attendance_text", data.get("attendance")),
-        alcohol=data.get("alcohol", "Не указал"),
-        companion=data.get("companion"),
-        challenge=data.get("challenge_text", data.get("challenge")),
-        user_id=message.from_user.id,
-        username=message.from_user.username or "нет username"
-    )
-
-    await bot.send_message(ADMIN_ID, notification_text)
-
-    # Сбрасываем состояние
+    await message.answer(f"🏁 Рассылка завершена.\n✅ Успешно: {success}\n❌ Ошибок: {errors}")
     await state.clear()
 
 
-# ========== ЗАПУСК БОТА ==========
+# ==================== ПОЛЬЗОВАТЕЛЬСКАЯ ЧАСТЬ ====================
+
+@dp.message(Command("start"))
+async def cmd_start(message: types.Message, state: FSMContext):
+    if db.user_exists(message.from_user.id):
+        await message.answer("Ты уже в списке! 👌")
+        return
+
+    # Отправляем фото и приветствие
+    if INVITE_IMAGE.exists():
+        await message.answer_photo(FSInputFile(INVITE_IMAGE))
+
+    await message.answer(MESSAGES["welcome"])
+    await asyncio.sleep(1)
+    await message.answer(MESSAGES["question_1"])
+    await state.set_state(Survey.name)
+
+
+# --- Обработка ответов ---
+
+# Хендлер для Имени (работает и если State=name, и если просто текст пришел после рассылки)
+@dp.message(Survey.name)
+async def process_name(message: types.Message, state: FSMContext):
+    await state.update_data(name=message.text)
+    await message.answer(MESSAGES["question_2"], reply_markup=get_attendance_keyboard())
+    await state.set_state(Survey.attendance)
+
+
+# Чтобы ловить ответ на имя после рассылки, если стейт не установился (хак для надежности)
+@dp.message(F.text, State(None))
+async def catch_all_start(message: types.Message, state: FSMContext):
+    # Если это админ вводит ID - игнорируем
+    if message.from_user.id == ADMIN_ID: return
+    # Если юзер пишет первое сообщение (имя)
+    if not db.user_exists(message.from_user.id):
+        await process_name(message, state)
+
+
+@dp.message(Survey.attendance)
+async def process_att(message: types.Message, state: FSMContext):
+    await state.update_data(attendance=message.text)
+    await message.answer(MESSAGES["question_3"], reply_markup=types.ReplyKeyboardRemove())
+    await state.set_state(Survey.alcohol)
+
+
+@dp.message(Survey.alcohol)
+async def process_alc(message: types.Message, state: FSMContext):
+    await state.update_data(alcohol=message.text)
+    await message.answer(MESSAGES["question_4"], reply_markup=get_companion_keyboard())
+    await state.set_state(Survey.companion)
+
+
+@dp.message(Survey.companion)
+async def process_comp(message: types.Message, state: FSMContext):
+    await state.update_data(companion=message.text)
+    await message.answer(MESSAGES["question_5"], reply_markup=get_challenge_keyboard())
+    await state.set_state(Survey.challenge)
+
+
+@dp.message(Survey.challenge)
+async def process_final(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    # Сохранение
+    await db.save_response(
+        user_id=message.from_user.id,
+        username=message.from_user.username,
+        name=data.get('name'),
+        attendance=data.get('attendance'),
+        alcohol=data.get('alcohol'),
+        companion=data.get('companion'),
+        challenge=message.text
+    )
+
+    await message.answer(MESSAGES["final"], reply_markup=types.ReplyKeyboardRemove())
+
+    # Уведомление
+    await bot.send_message(ADMIN_ID, MESSAGES["admin_notification"].format(
+        name=data.get('name'),
+        attendance=data.get('attendance'),
+        alcohol=data.get('alcohol'),
+        companion=data.get('companion'),
+        challenge=message.text,
+        username=message.from_user.username or "Unknown"
+    ))
+    await state.clear()
+
+
 async def main():
-    logger.info("Запуск Pussy Party Bot...")
+    logger.info("Bot started")
     await dp.start_polling(bot)
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except (KeyboardInterrupt, SystemExit):
+        logger.info("Bot stopped")
