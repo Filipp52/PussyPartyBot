@@ -3,7 +3,6 @@ import csv
 from contextlib import contextmanager
 from config import DATABASE_FILE, CSV_FILE
 
-
 class Database:
     def __init__(self):
         self.init_db()
@@ -36,21 +35,27 @@ class Database:
 
     async def save_response(self, user_id, username, name, attendance, alcohol, companion, challenge):
         with self.get_connection() as conn:
+            # Удаляем старый ответ, если он был (перезапись)
+            conn.execute('DELETE FROM responses WHERE user_id = ?', (user_id,))
             conn.execute('''
                 INSERT INTO responses (user_id, username, name, attendance, alcohol, companion, challenge)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
             ''', (user_id, username, name, attendance, alcohol, companion, challenge))
             conn.commit()
 
+    def delete_user(self, user_id):
+        """Полное удаление юзера из базы"""
+        with self.get_connection() as conn:
+            cursor = conn.execute('DELETE FROM responses WHERE user_id = ?', (user_id,))
+            conn.commit()
+            return cursor.rowcount > 0
+
     def export_to_csv(self):
-        """Генерация CSV файла"""
         with self.get_connection() as conn:
             rows = conn.execute('SELECT * FROM responses ORDER BY timestamp DESC').fetchall()
-
         with open(CSV_FILE, 'w', newline='', encoding='utf-8') as f:
             writer = csv.writer(f)
-            writer.writerow(
-                ['ID', 'User ID', 'Username', 'Name', 'Status', 'Alcohol', 'Companion', 'Challenge', 'Date'])
+            writer.writerow(['ID', 'User ID', 'Username', 'Name', 'Coming', 'Alcohol', 'Pair', 'Challenge', 'Date'])
             for row in rows:
                 writer.writerow(list(row))
         return CSV_FILE
